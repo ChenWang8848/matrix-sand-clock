@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .wire {
+      transition: stroke-width 0.2s, stroke 0.2s, opacity 0.2s;
+      cursor: pointer;
+    }
+    .wire:hover, .wire.active {
+      stroke-width: 4.5px !important;
+      filter: drop-shadow(0 0 4px currentColor);
+      opacity: 1 !important;
+    }
+    .pin-circle {
+      transition: transform 0.2s, fill 0.2s;
+      cursor: pointer;
+    }
+    .pin-circle:hover {
+      transform: scale(1.4);
+    }
+    .wire-label {
+      pointer-events: none;
+      font-size: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-2 m-0 select-none">
+  <div class="max-w-4xl mx-auto space-y-3">
+    
+    <!-- 顶部控制栏与图例 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)]/40 text-xs">
+      <div class="flex items-center gap-3">
+        <span class="font-semibold text-sm flex items-center gap-1.5">
+          <svg class="w-4 h-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+          </svg>
+          实物电气接线图
+        </span>
+        <span class="text-[var(--muted-foreground)]">（悬停高亮导线，点击查看对应引脚说明）</span>
+      </div>
+
+      <!-- 线路过滤按钮 -->
+      <div class="flex items-center gap-1.5" id="filter-tabs">
+        <button onclick="filterGroup('all')" class="px-2 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">全部线路</button>
+        <button onclick="filterGroup('power')" class="px-2 py-1 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)] text-xs">电源线 (5V/3.3V/GND)</button>
+        <button onclick="filterGroup('screen')" class="px-2 py-1 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)] text-xs">点阵屏 (HT1632C)</button>
+        <button onclick="filterGroup('sensor')" class="px-2 py-1 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)] text-xs">传感器 (MPU6050/MIC)</button>
+      </div>
+    </div>
+
+    <!-- 交互提示条 -->
+    <div id="info-bar" class="text-xs px-3 py-1.5 rounded border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] flex items-center justify-between">
+      <span id="info-text">💡 鼠标移到任意引脚或导线上，即可查看详细电气连接与作用说明。</span>
+      <span class="text-[11px] font-mono text-emerald-500" id="info-type">就绪</span>
+    </div>
+
+    <!-- 主 SVG 画布 -->
+    <div class="relative w-full overflow-hidden rounded-xl border border-[var(--card-border)] bg-[#1e232a] text-slate-100 shadow-inner">
+      <svg viewBox="0 0 980 620" class="w-full h-auto" id="wiring-svg">
+        <defs>
+          <!-- 渐变与阴影 -->
+          <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="2" result="blur" />
+            <feComposite in="SourceGraphic" in2="blur" operator="over" />
+          </filter>
+        </defs>
+
+        <!-- ======================= 导线层 (WIRES) ======================= -->
+        <g id="wires-layer">
+          <!-- 1. 电池 -> 开关 -> 升压板 -->
+          <path id="w-bat-pos" class="wire group-power" d="M 120 70 L 175 70" stroke="#ef4444" stroke-width="2.5" fill="none" data-info="电池正极 (BAT+ 3.7V) 串联开关"/>
+          <path id="w-sw-out" class="wire group-power" d="M 235 70 L 290 70" stroke="#ef4444" stroke-width="2.5" fill="none" data-info="开关输出端连接至升压板 BAT+"/>
+          <path id="w-bat-neg" class="wire group-power" d="M 120 100 L 290 100" stroke="#3b82f6" stroke-width="2.5" fill="none" data-info="电池负极 (BAT-) 连接至升压板 BAT-"/>
+
+          <!-- 2. 5V 供电母线 (升压板 5V -> NodeMCU VIN & 点阵屏 VCC) -->
+          <path id="w-5v-vin" class="wire group-power" d="M 370 70 Q 430 70 430 180 T 430 468 L 470 468" stroke="#dc2626" stroke-width="2.5" fill="none" data-info="升压板 5V 输出 -> NodeMCU VIN 引脚"/>
+          <path id="w-5v-screen" class="wire group-power group-screen" d="M 370 70 Q 430 70 650 70 L 730 70" stroke="#dc2626" stroke-width="2.5" fill="none" stroke-dasharray="6,2" data-info="升压板 5V 输出 -> 七星虫点阵屏 VCC (保证屏幕高亮驱动)"/>
+
+          <!-- 3. 公共 GND 地线母线 -->
+          <path id="w-gnd-mcu" class="wire group-power" d="M 370 100 Q 415 100 415 280 T 415 444 L 470 444" stroke="#64748b" stroke-width="2.5" fill="none" data-info="全系统公共地线 GND -> NodeMCU GND"/>
+          <path id="w-gnd-screen" class="wire group-power group-screen" d="M 370 100 Q 415 100 660 100 L 730 100" stroke="#64748b" stroke-width="2.5" fill="none" stroke-dasharray="6,2" data-info="公共地线 GND -> 七星虫点阵屏 GND"/>
+          <path id="w-gnd-sensors" class="wire group-power group-sensor" d="M 470 444 L 380 444 Q 350 444 350 490 L 350 560 L 260 560" stroke="#64748b" stroke-width="2" fill="none" data-info="公共地线 GND -> 麦克风 MAX9814 GND (含GAIN/AR设50dB/快速节拍) & 触摸 TTP223 GND"/>
+          <path id="w-gnd-mpu" class="wire group-power group-sensor" d="M 590 280 L 640 280 Q 700 280 700 450 L 730 450" stroke="#64748b" stroke-width="2" fill="none" data-info="公共地线 GND -> MPU-6050 GND"/>
+
+          <!-- 4. 3.3V 传感器供电线 (NodeMCU 3V -> MPU6050, MAX9814, TTP223) -->
+          <path id="w-3v-sensors" class="wire group-power group-sensor" d="M 470 372 L 390 372 Q 330 372 330 460 L 330 530 L 260 530" stroke="#f59e0b" stroke-width="2" fill="none" data-info="NodeMCU 3.3V 输出 -> MAX9814 VDD 与 TTP223 供电"/>
+          <path id="w-3v-mpu" class="wire group-power group-sensor" d="M 590 256 L 660 256 Q 710 256 710 420 L 730 420" stroke="#f59e0b" stroke-width="2" fill="none" data-info="NodeMCU 3.3V 输出 -> MPU-6050 VCC"/>
+
+          <!-- 5. 拾音信号线 (MAX9814 OUT -> NodeMCU A0) -->
+          <path id="w-mic-a0" class="wire group-sensor" d="M 260 500 Q 360 500 360 200 L 470 128" stroke="#10b981" stroke-width="2.5" fill="none" data-info="MAX9814 自动增益音频信号输出 -> NodeMCU A0 (ADC0 采样音量)"/>
+
+          <!-- 6. 触摸按键信号线 (TTP223 OUT -> NodeMCU D0 / GPIO16) -->
+          <path id="w-touch-d0" class="wire group-sensor" d="M 260 590 Q 370 590 370 140 Q 370 100 500 100 L 590 128" stroke="#06b6d4" stroke-width="2.5" fill="none" data-info="TTP223 触摸按键信号 -> NodeMCU D0 (GPIO16 模式切换)"/>
+
+          <!-- 7. MPU6050 I2C 信号线 -->
+          <path id="w-mpu-scl" class="wire group-sensor" d="M 590 152 Q 670 152 670 480 L 730 480" stroke="#ec4899" stroke-width="2.5" fill="none" data-info="NodeMCU D1 (GPIO5 / SCL) -> MPU6050 SCL"/>
+          <path id="w-mpu-sda" class="wire group-sensor" d="M 590 176 Q 660 176 660 510 L 730 510" stroke="#a855f7" stroke-width="2.5" fill="none" data-info="NodeMCU D2 (GPIO4 / SDA) -> MPU6050 SDA"/>
+
+          <!-- 8. 点阵屏 HT1632C 控制线 -->
+          <path id="w-scr-cs" class="wire group-screen" d="M 590 304 Q 650 304 650 130 L 730 130" stroke="#38bdf8" stroke-width="2.5" fill="none" data-info="NodeMCU D5 (GPIO14) -> 七星虫点阵屏 CS (片选)"/>
+          <path id="w-scr-wr" class="wire group-screen" d="M 590 328 Q 665 328 665 160 L 730 160" stroke="#fbbf24" stroke-width="2.5" fill="none" data-info="NodeMCU D6 (GPIO12) -> 七星虫点阵屏 WR (写时钟)"/>
+          <path id="w-scr-data" class="wire group-screen" d="M 590 352 Q 680 352 680 190 L 730 190" stroke="#34d399" stroke-width="2.5" fill="none" data-info="NodeMCU D7 (GPIO13) -> 七星虫点阵屏 DATA (串行数据)"/>
+        </g>
+
+        <!-- ======================= 模块与元件层 (COMPONENTS) ======================= -->
+        
+        <!-- 1. 锂电池 (Battery) -->
+        <g transform="translate(30, 40)" class="component">
+          <rect width="90" height="90" rx="8" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+          <rect x="25" y="8" width="40" height="18" rx="3" fill="#3b82f6" opacity="0.3"/>
+          <text x="45" y="48" fill="#94a3b8" font-size="11" font-weight="bold" text-anchor="middle">3.7V 锂电池</text>
+          <text x="45" y="65" fill="#64748b" font-size="10" text-anchor="middle">2000mAh</text>
+          <!-- 电池引脚端子 -->
+          <circle cx="90" cy="30" r="4.5" fill="#ef4444" class="pin-circle" data-pin="BAT+" data-desc="电池正极 (红线)"/>
+          <text x="82" y="33" fill="#ef4444" font-size="9" text-anchor="end">+</text>
+          <circle cx="90" cy="60" r="4.5" fill="#3b82f6" class="pin-circle" data-pin="BAT-" data-desc="电池负极 (黑线)"/>
+          <text x="82" y="63" fill="#3b82f6" font-size="9" text-anchor="end">-</text>
+        </g>
+
+        <!-- 2. 滑动开关 (Power Switch) -->
+        <g transform="translate(175, 45)" class="component">
+          <rect width="60" height="50" rx="6" fill="#334155" stroke="#64748b" stroke-width="1.5"/>
+          <rect x="20" y="8" width="20" height="14" rx="2" fill="#ef4444"/>
+          <text x="30" y="40" fill="#cbd5e1" font-size="10" text-anchor="middle">总电源开关</text>
+          <circle cx="0" cy="25" r="4" fill="#ef4444" class="pin-circle" data-pin="SW-IN" data-desc="开关输入脚 (接电池正极)"/>
+          <circle cx="60" cy="25" r="4" fill="#ef4444" class="pin-circle" data-pin="SW-OUT" data-desc="开关输出脚 (通断 3.7V 供电)"/>
+        </g>
+
+        <!-- 3. Type-C 充放电升压模块 (Boost Module) -->
+        <g transform="translate(290, 35)" class="component">
+          <rect width="80" height="85" rx="6" fill="#0f172a" stroke="#0284c7" stroke-width="2"/>
+          <rect x="4" y="28" width="16" height="28" rx="3" fill="#38bdf8" opacity="0.4"/>
+          <text x="12" y="46" fill="#38bdf8" font-size="8" font-weight="bold" text-anchor="middle">Type-C</text>
+          <text x="46" y="24" fill="#38bdf8" font-size="9" font-weight="bold">充放升压板</text>
+          <text x="46" y="72" fill="#94a3b8" font-size="8">5V 1A 输出</text>
+          <!-- 输入脚 -->
+          <circle cx="0" cy="35" r="4" fill="#ef4444" class="pin-circle" data-pin="BAT+" data-desc="升压模块电池正极输入"/>
+          <text x="8" y="38" fill="#ef4444" font-size="8">B+</text>
+          <circle cx="0" cy="65" r="4" fill="#3b82f6" class="pin-circle" data-pin="BAT-" data-desc="升压模块电池负极输入"/>
+          <text x="8" y="68" fill="#3b82f6" font-size="8">B-</text>
+          <!-- 5V 输出脚 -->
+          <circle cx="80" cy="35" r="4.5" fill="#dc2626" class="pin-circle" data-pin="5V OUT" data-desc="稳压 5V 强电输出端 (供MCU与屏幕)"/>
+          <text x="72" y="38" fill="#dc2626" font-size="8" text-anchor="end">5V</text>
+          <circle cx="80" cy="65" r="4.5" fill="#64748b" class="pin-circle" data-pin="GND OUT" data-desc="公共接地端 GND"/>
+          <text x="72" y="68" fill="#94a3b8" font-size="8" text-anchor="end">GND</text>
+        </g>
+
+        <!-- 4. ESP8266 NodeMCU 主控板 (严格按实物图排针还原) -->
+        <g transform="translate(470, 95)" class="component">
+          <!-- 板框 -->
+          <rect width="120" height="400" rx="10" fill="#090d16" stroke="#334155" stroke-width="2"/>
+          
+          <!-- ESP-12F 金属屏蔽罩与天线 -->
+          <path d="M 35 15 L 85 15 L 85 35 L 75 35 L 75 40 L 45 40 L 45 35 L 35 35 Z" fill="#b45309" stroke="#d97706" stroke-width="1"/>
+          <rect x="25" y="45" width="70" height="80" rx="3" fill="#cbd5e1" stroke="#94a3b8"/>
+          <text x="60" y="85" fill="#1e293b" font-size="11" font-weight="bold" text-anchor="middle">ESP-12F</text>
+          <text x="60" y="100" fill="#475569" font-size="8" text-anchor="middle">WiFi 模组</text>
+
+          <!-- Micro-USB 口 & CH340 -->
+          <rect x="42" y="375" width="36" height="25" rx="3" fill="#475569"/>
+          <rect x="45" y="290" width="30" height="40" rx="2" fill="#1e293b" stroke="#334155"/>
+          <text x="60" y="314" fill="#94a3b8" font-size="8" text-anchor="middle">CH340</text>
+
+          <!-- 标题标签 -->
+          <text x="60" y="160" fill="#38bdf8" font-size="10" font-weight="bold" text-anchor="middle">NodeMCU</text>
+          <text x="60" y="175" fill="#64748b" font-size="8" text-anchor="middle">ESP8266</text>
+
+          <!-- 左侧排针 (15 Pin) -->
+          <!-- 1: A0 (y=33) -->
+          <circle cx="0" cy="33" r="4.5" fill="#10b981" class="pin-circle" data-pin="A0" data-desc="模拟输入 ADC (接麦克风输出)"/>
+          <text x="8" y="37" fill="#10b981" font-size="9" font-weight="bold">A0</text>
+          
+          <!-- 2: G (y=57) -->
+          <circle cx="0" cy="57" r="3.5" fill="#475569" class="pin-circle" data-pin="G" data-desc="GND (空置)"/>
+          <text x="8" y="61" fill="#64748b" font-size="8">G</text>
+
+          <!-- 3: VU (y=81) -->
+          <circle cx="0" cy="81" r="3.5" fill="#475569" class="pin-circle" data-pin="VU" data-desc="USB 5V (空置)"/>
+          <text x="8" y="85" fill="#64748b" font-size="8">VU</text>
+
+          <!-- 4~9: SPI Flash Pins (S3, S2, S1, SC, S0, SK) -->
+          <text x="8" y="109" fill="#334155" font-size="8">S3</text>
+          <text x="8" y="133" fill="#334155" font-size="8">S2</text>
+          <text x="8" y="157" fill="#334155" font-size="8">S1</text>
+          <text x="8" y="181" fill="#334155" font-size="8">SC</text>
+          <text x="8" y="205" fill="#334155" font-size="8">S0</text>
+          <text x="8" y="229" fill="#334155" font-size="8">SK</text>
+
+          <!-- 10: G (y=253) -->
+          <circle cx="0" cy="253" r="3.5" fill="#475569" class="pin-circle" data-pin="G" data-desc="GND (预留)"/>
+          <text x="8" y="257" fill="#64748b" font-size="8">G</text>
+
+          <!-- 11: 3V (y=277) -->
+          <circle cx="0" cy="277" r="4.5" fill="#f59e0b" class="pin-circle" data-pin="3V" data-desc="3.3V 输出 (供 MAX4466 & TTP223)"/>
+          <text x="8" y="281" fill="#f59e0b" font-size="9" font-weight="bold">3V</text>
+
+          <!-- 12: EN, 13: RST -->
+          <text x="8" y="305" fill="#64748b" font-size="8">EN</text>
+          <text x="8" y="329" fill="#64748b" font-size="8">RST</text>
+
+          <!-- 14: G (y=349) -->
+          <circle cx="0" cy="349" r="4.5" fill="#64748b" class="pin-circle" data-pin="G" data-desc="主板 GND (接主电源地与外设地)"/>
+          <text x="8" y="353" fill="#94a3b8" font-size="9" font-weight="bold">G</text>
+
+          <!-- 15: VIN (y=373) -->
+          <circle cx="0" cy="373" r="5" fill="#dc2626" class="pin-circle" data-pin="VIN" data-desc="5V 主供电输入端 (由升压模块输出驱动)"/>
+          <text x="8" y="377" fill="#ef4444" font-size="9" font-weight="bold">VIN</text>
+
+          <!-- 右侧排针 (15 Pin) -->
+          <!-- 1: D0 (y=33) -->
+          <circle cx="120" cy="33" r="4.5" fill="#06b6d4" class="pin-circle" data-pin="D0" data-desc="GPIO16 (接 TTP223 触摸按键信号)"/>
+          <text x="112" y="37" fill="#06b6d4" font-size="9" font-weight="bold" text-anchor="end">D0</text>
+
+          <!-- 2: D1 (y=57) -->
+          <circle cx="120" cy="57" r="4.5" fill="#ec4899" class="pin-circle" data-pin="D1" data-desc="GPIO5 / SCL (接 MPU-6050 SCL 时钟)"/>
+          <text x="112" y="61" fill="#ec4899" font-size="9" font-weight="bold" text-anchor="end">D1</text>
+
+          <!-- 3: D2 (y=81) -->
+          <circle cx="120" cy="81" r="4.5" fill="#a855f7" class="pin-circle" data-pin="D2" data-desc="GPIO4 / SDA (接 MPU-6050 SDA 数据)"/>
+          <text x="112" y="85" fill="#a855f7" font-size="9" font-weight="bold" text-anchor="end">D2</text>
+
+          <!-- 4: D3, 5: D4 -->
+          <text x="112" y="109" fill="#475569" font-size="8" text-anchor="end">D3</text>
+          <text x="112" y="133" fill="#475569" font-size="8" text-anchor="end">D4</text>
+
+          <!-- 6: 3V (y=161) -->
+          <circle cx="120" cy="161" r="4.5" fill="#f59e0b" class="pin-circle" data-pin="3V" data-desc="3.3V 输出 (供 MPU-6050)"/>
+          <text x="112" y="165" fill="#f59e0b" font-size="9" font-weight="bold" text-anchor="end">3V</text>
+
+          <!-- 7: G (y=185) -->
+          <circle cx="120" cy="185" r="4.5" fill="#64748b" class="pin-circle" data-pin="G" data-desc="主板 GND (接 MPU-6050 地线)"/>
+          <text x="112" y="189" fill="#94a3b8" font-size="9" font-weight="bold" text-anchor="end">G</text>
+
+          <!-- 8: D5 (y=209) -->
+          <circle cx="120" cy="209" r="4.5" fill="#38bdf8" class="pin-circle" data-pin="D5" data-desc="GPIO14 (接点阵屏 CS 片选)"/>
+          <text x="112" y="213" fill="#38bdf8" font-size="9" font-weight="bold" text-anchor="end">D5</text>
+
+          <!-- 9: D6 (y=233) -->
+          <circle cx="120" cy="233" r="4.5" fill="#fbbf24" class="pin-circle" data-pin="D6" data-desc="GPIO12 (接点阵屏 WR 写时钟)"/>
+          <text x="112" y="237" fill="#fbbf24" font-size="9" font-weight="bold" text-anchor="end">D6</text>
+
+          <!-- 10: D7 (y=257) -->
+          <circle cx="120" cy="257" r="4.5" fill="#34d399" class="pin-circle" data-pin="D7" data-desc="GPIO13 (接点阵屏 DATA 数据线)"/>
+          <text x="112" y="261" fill="#34d399" font-size="9" font-weight="bold" text-anchor="end">D7</text>
+
+          <!-- 11: D8, 12: RX, 13: TX, 14: G, 15: 3V -->
+          <text x="112" y="285" fill="#475569" font-size="8" text-anchor="end">D8</text>
+          <text x="112" y="309" fill="#475569" font-size="8" text-anchor="end">RX</text>
+          <text x="112" y="333" fill="#475569" font-size="8" text-anchor="end">TX</text>
+          <text x="112" y="357" fill="#475569" font-size="8" text-anchor="end">G</text>
+          <text x="112" y="381" fill="#475569" font-size="8" text-anchor="end">3V</text>
+        </g>
+
+        <!-- 5. 七星虫 LY-LED32x8-B 点阵屏幕 (Top Right) -->
+        <g transform="translate(730, 40)" class="component">
+          <rect width="210" height="190" rx="8" fill="#172554" stroke="#1d4ed8" stroke-width="2"/>
+          <rect x="15" y="15" width="180" height="22" rx="4" fill="#1e3a8a"/>
+          <text x="105" y="30" fill="#bfdbfe" font-size="10" font-weight="bold" text-anchor="middle">七星虫 LY-LED32x8-B</text>
+          
+          <!-- 模拟点阵像素 -->
+          <g fill="#38bdf8" opacity="0.6">
+            <circle cx="35" cy="55" r="2.5"/><circle cx="50" cy="55" r="2.5"/><circle cx="65" cy="55" r="2.5"/><circle cx="80" cy="55" r="2.5"/><circle cx="95" cy="55" r="2.5"/><circle cx="110" cy="55" r="2.5"/><circle cx="125" cy="55" r="2.5"/><circle cx="140" cy="55" r="2.5"/><circle cx="155" cy="55" r="2.5"/><circle cx="170" cy="55" r="2.5"/>
+            <circle cx="35" cy="67" r="2.5"/><circle cx="50" cy="67" r="2.5"/><circle cx="65" cy="67" r="2.5"/><circle cx="80" cy="67" r="2.5"/><circle cx="95" cy="67" r="2.5"/><circle cx="110" cy="67" r="2.5"/><circle cx="125" cy="67" r="2.5"/><circle cx="140" cy="67" r="2.5"/><circle cx="155" cy="67" r="2.5"/><circle cx="170" cy="67" r="2.5"/>
+          </g>
+
+          <!-- 驱动芯片 HT1632C -->
+          <rect x="75" y="80" width="60" height="30" rx="3" fill="#0f172a" stroke="#334155"/>
+          <text x="105" y="98" fill="#93c5fd" font-size="9" text-anchor="middle">HT1632C</text>
+
+          <!-- 接口端子 (6 Pin: VCC, GND, CS, WR, DATA, RD) -->
+          <g transform="translate(0, 30)">
+            <!-- 1: VCC (y=0) -->
+            <circle cx="0" cy="0" r="4.5" fill="#dc2626" class="pin-circle" data-pin="VCC" data-desc="点阵屏供电 (接 5V 稳压输出)"/>
+            <text x="10" y="4" fill="#ef4444" font-size="9" font-weight="bold">VCC (5V)</text>
+
+            <!-- 2: GND (y=30) -->
+            <circle cx="0" cy="30" r="4.5" fill="#64748b" class="pin-circle" data-pin="GND" data-desc="点阵屏接地端"/>
+            <text x="10" y="34" fill="#94a3b8" font-size="9" font-weight="bold">GND</text>
+
+            <!-- 3: CS (y=60) -->
+            <circle cx="0" cy="60" r="4.5" fill="#38bdf8" class="pin-circle" data-pin="CS" data-desc="HT1632C 片选脚 (接 NodeMCU D5)"/>
+            <text x="10" y="64" fill="#38bdf8" font-size="9" font-weight="bold">CS</text>
+
+            <!-- 4: WR (y=90) -->
+            <circle cx="0" cy="90" r="4.5" fill="#fbbf24" class="pin-circle" data-pin="WR" data-desc="HT1632C 写时钟 (接 NodeMCU D6)"/>
+            <text x="10" y="94" fill="#fbbf24" font-size="9" font-weight="bold">WR</text>
+
+            <!-- 5: DATA (y=120) -->
+            <circle cx="0" cy="120" r="4.5" fill="#34d399" class="pin-circle" data-pin="DATA" data-desc="HT1632C 数据线 (接 NodeMCU D7)"/>
+            <text x="10" y="124" fill="#34d399" font-size="9" font-weight="bold">DATA</text>
+
+            <!-- 6: RD (y=150) -->
+            <circle cx="0" cy="150" r="4" fill="#475569" class="pin-circle" data-pin="RD" data-desc="HT1632C 读时钟 (单向显示时直接悬空不接)"/>
+            <text x="10" y="154" fill="#64748b" font-size="8">RD (悬空)</text>
+          </g>
+        </g>
+
+        <!-- 6. MPU-6050 姿态传感器 (Bottom Right) -->
+        <g transform="translate(730, 390)" class="component">
+          <rect width="180" height="170" rx="8" fill="#1e1b4b" stroke="#6366f1" stroke-width="2"/>
+          <text x="90" y="24" fill="#c7d2fe" font-size="10" font-weight="bold" text-anchor="middle">MPU-6050 (GY-521)</text>
+          <text x="90" y="38" fill="#818cf8" font-size="8" text-anchor="middle">6轴加速度计+陀螺仪</text>
+
+          <!-- 传感器芯片 -->
+          <rect x="75" y="65" width="40" height="40" rx="3" fill="#0f172a" stroke="#4338ca"/>
+          <text x="95" y="88" fill="#a5b4fc" font-size="8" text-anchor="middle">MPU</text>
+
+          <!-- 排针接口 -->
+          <g transform="translate(0, 30)">
+            <circle cx="0" cy="0" r="4.5" fill="#f59e0b" class="pin-circle" data-pin="VCC" data-desc="MPU6050 供电 (接 3.3V)"/>
+            <text x="10" y="4" fill="#f59e0b" font-size="9" font-weight="bold">VCC (3.3V)</text>
+
+            <circle cx="0" cy="30" r="4.5" fill="#64748b" class="pin-circle" data-pin="GND" data-desc="MPU6050 地线"/>
+            <text x="10" y="34" fill="#94a3b8" font-size="9" font-weight="bold">GND</text>
+
+            <circle cx="0" cy="60" r="4.5" fill="#ec4899" class="pin-circle" data-pin="SCL" data-desc="I2C 时钟线 (接 NodeMCU D1)"/>
+            <text x="10" y="64" fill="#ec4899" font-size="9" font-weight="bold">SCL</text>
+
+            <circle cx="0" cy="90" r="4.5" fill="#a855f7" class="pin-circle" data-pin="SDA" data-desc="I2C 数据线 (接 NodeMCU D2)"/>
+            <text x="10" y="94" fill="#a855f7" font-size="9" font-weight="bold">SDA</text>
+
+            <text x="10" y="118" fill="#475569" font-size="8">XDA / XCL / AD0 (空)</text>
+          </g>
+        </g>
+
+        <!-- 7. MAX9814 拾音麦克风 (Bottom Left) -->
+        <g transform="translate(100, 470)" class="component">
+          <rect width="160" height="100" rx="8" fill="#064e3b" stroke="#059669" stroke-width="2"/>
+          <circle cx="35" cy="50" r="18" fill="#047857" stroke="#34d399" stroke-width="2"/>
+          <circle cx="35" cy="50" r="6" fill="#065f46"/>
+          <text x="100" y="26" fill="#a7f3d0" font-size="10" font-weight="bold">MAX9814</text>
+          <text x="100" y="40" fill="#6ee7b7" font-size="8">自动增益 AGC 麦克风</text>
+          
+          <!-- 5 Pin: OUT, VDD, GND, GAIN, A/R -->
+          <circle cx="160" cy="18" r="4.5" fill="#10b981" class="pin-circle" data-pin="OUT" data-desc="MAX9814 音频信号输出 (接 A0, 偏置约1.23V)"/>
+          <text x="150" y="22" fill="#10b981" font-size="9" font-weight="bold" text-anchor="end">OUT</text>
+
+          <circle cx="160" cy="38" r="4" fill="#f59e0b" class="pin-circle" data-pin="VDD" data-desc="供电 3.3V (接 NodeMCU 3V，低噪纯净供电)"/>
+          <text x="150" y="42" fill="#f59e0b" font-size="9" text-anchor="end">VDD</text>
+
+          <circle cx="160" cy="58" r="4" fill="#64748b" class="pin-circle" data-pin="GND" data-desc="电源地 (接系统共地 GND)"/>
+          <text x="150" y="62" fill="#94a3b8" font-size="9" text-anchor="end">GND</text>
+
+          <circle cx="160" cy="76" r="3.5" fill="#38bdf8" class="pin-circle" data-pin="GAIN" data-desc="增益控制: 接GND设50dB(音乐律动推荐) / 悬空60dB"/>
+          <text x="150" y="80" fill="#38bdf8" font-size="8" text-anchor="end">GAIN (接GND)</text>
+
+          <circle cx="160" cy="92" r="3.5" fill="#c084fc" class="pin-circle" data-pin="A/R" data-desc="释放时间: 接GND设1:500快速释放(节拍跟手推荐) / 悬空1:4000"/>
+          <text x="150" y="96" fill="#c084fc" font-size="8" text-anchor="end">A/R (接GND)</text>
+        </g>
+
+        <!-- 8. TTP223 触摸开关模块 (Bottom Mid-Left) -->
+        <g transform="translate(100, 580)" class="component">
+          <rect width="160" height="35" rx="6" fill="#155e75" stroke="#0891b2" stroke-width="1.5"/>
+          <rect x="15" y="8" width="22" height="20" rx="4" fill="#0e7490"/>
+          <text x="26" y="21" fill="#cffafe" font-size="9" text-anchor="middle">Touch</text>
+          <text x="80" y="22" fill="#a5f3fc" font-size="9" font-weight="bold">TTP223</text>
+          
+          <circle cx="160" cy="10" r="4.5" fill="#06b6d4" class="pin-circle" data-pin="IO / SIG" data-desc="触摸按键信号输出 (接 NodeMCU D0)"/>
+          <text x="150" y="14" fill="#06b6d4" font-size="9" font-weight="bold" text-anchor="end">IO</text>
+        </g>
+
+      </svg>
+    </div>
+
+    <!-- 底部重点说明卡片 -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+      <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)]/50 space-y-1">
+        <div class="font-semibold text-rose-400 flex items-center gap-1">
+          <span class="w-2 h-2 rounded-full bg-rose-500 inline-block"></span> 5V 与 3.3V 严格分流
+        </div>
+        <p class="text-[var(--muted-foreground)]">点阵屏 HT1632C 接升压板出来的 <b>5V</b>（保证足够亮度）；MPU6050、麦克风与触摸芯片接 ESP8266 的 <b>3.3V</b>（保证信号电平匹配与麦克风低噪）。</p>
+      </div>
+
+      <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)]/50 space-y-1">
+        <div class="font-semibold text-sky-400 flex items-center gap-1">
+          <span class="w-2 h-2 rounded-full bg-sky-500 inline-block"></span> 避开启动限制引脚
+        </div>
+        <p class="text-[var(--muted-foreground)]">按键接 <b>D0 (GPIO16)</b>，I2C 接 <b>D1/D2</b>，彻底避开 D3(GPIO0) 和 D8(GPIO15) 的开机刷机启动电平冲突，保证 100% 正常冷启动。</p>
+      </div>
+
+      <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)]/50 space-y-1">
+        <div class="font-semibold text-emerald-400 flex items-center gap-1">
+          <span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span> 点阵屏 RD 引脚悬空
+        </div>
+        <p class="text-[var(--muted-foreground)]">七星虫屏背面标有 RD、DATA、WR、CS、GND、VCC。作为从机显示屏，只需写入数据，<b>RD (读时钟) 直接悬空不接</b>即可稳定工作。</p>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    const infoText = document.getElementById('info-text');
+    const infoType = document.getElementById('info-type');
+    const wires = document.querySelectorAll('.wire');
+    const pins = document.querySelectorAll('.pin-circle');
+
+    // 导线 hover 交互
+    wires.forEach(w => {
+      w.addEventListener('mouseenter', () => {
+        w.classList.add('active');
+        const info = w.getAttribute('data-info');
+        infoText.textContent = info;
+        infoType.textContent = '导线连通中';
+        infoType.className = 'text-[11px] font-mono text-cyan-400';
+      });
+      w.addEventListener('mouseleave', () => {
+        w.classList.remove('active');
+        infoText.textContent = '💡 鼠标移到任意引脚或导线上，即可查看详细电气连接与作用说明。';
+        infoType.textContent = '就绪';
+        infoType.className = 'text-[11px] font-mono text-emerald-500';
+      });
+    });
+
+    // 引脚 hover 交互
+    pins.forEach(p => {
+      p.addEventListener('mouseenter', () => {
+        const pinName = p.getAttribute('data-pin');
+        const pinDesc = p.getAttribute('data-desc');
+        infoText.innerHTML = `<b class="text-white">${pinName}</b> : ${pinDesc}`;
+        infoType.textContent = '引脚详细说明';
+        infoType.className = 'text-[11px] font-mono text-amber-400';
+      });
+      p.addEventListener('mouseleave', () => {
+        infoText.textContent = '💡 鼠标移到任意引脚或导线上，即可查看详细电气连接与作用说明。';
+        infoType.textContent = '就绪';
+        infoType.className = 'text-[11px] font-mono text-emerald-500';
+      });
+    });
+
+    // 分类筛选功能
+    function filterGroup(group) {
+      // 按钮样式切换
+      const buttons = document.querySelectorAll('#filter-tabs button');
+      buttons.forEach(btn => {
+        btn.className = 'px-2 py-1 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] border border-[var(--border)] text-xs';
+      });
+      event.target.className = 'px-2 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium';
+
+      wires.forEach(w => {
+        if (group === 'all') {
+          w.style.opacity = '1';
+          w.style.strokeWidth = '';
+        } else if (w.classList.contains(`group-${group}`)) {
+          w.style.opacity = '1';
+          w.style.strokeWidth = '3.5px';
+        } else {
+          w.style.opacity = '0.12';
+          w.style.strokeWidth = '1.5px';
+        }
+      });
+    }
+  </script>
+</body>
+</html>
